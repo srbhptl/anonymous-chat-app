@@ -1,0 +1,67 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Users can only read/write their own data
+    match /users/{odUserId} {
+      allow read: if request.auth.uid == odUserId;
+      allow create: if request.auth.uid == odUserId;
+      allow update: if request.auth.uid == odUserId;
+    }
+
+    // Queue: users can add/remove themselves
+    match /matchingQueue/{odUserId} {
+      allow create: if request.auth.uid == odUserId
+        && request.resource.data.keys().hasAll(['odUserId', 'mood', 'status'])
+        && request.resource.data.status == 'waiting';
+      allow read: if request.auth.uid == odUserId;
+      allow delete: if request.auth.uid == odUserId;
+      // Allow Cloud Functions to update status
+      allow update: if request.auth.uid == odUserId
+        || (request.resource.data.status == 'matched' && request.resource.data.chatId != null);
+    }
+
+    // Chats: only participants can read/write
+    match /chats/{chatId} {
+      function isParticipant() {
+        return request.auth.uid in [resource.data.odUser1, resource.data.odUser2];
+      }
+
+      function willBeParticipant() {
+        return request.auth.uid in [request.resource.data.odUser1, request.resource.data.odUser2];
+      }
+
+      allow read: if isParticipant();
+      allow create: if willBeParticipant();
+      allow update: if isParticipant()
+        && !request.resource.data.diff(resource.data).affectedKeys()
+            .hasAny(['odUser1', 'odUser2', 'mood', 'startedAt']);
+
+      // Messages subcollection
+      match /messages/{messageId} {
+        function isChatParticipant() {
+          let chat = get(/databases/$(database)/documents/chats/$(chatId));
+          return request.auth.uid in [chat.data.odUser1, chat.data.odUser2];
+        }
+
+        allow read: if isChatParticipant();
+        allow create: if isChatParticipant()
+          && request.resource.data.senderId == request.auth.uid
+          && request.resource.data.keys().hasAll(['senderId', 'text', 'timestamp']);
+      }
+    }
+
+    // Reports: anyone can create, no one can read (admin only)
+    match /reports/{reportId} {
+      allow create: if request.auth != null
+        && request.resource.data.keys().hasAll(['reporterId', 'reportedUserId', 'chatId', 'reason'])
+        && request.resource.data.reporterId == request.auth.uid;
+      allow read: if false; // Admin only via Cloud Functions
+    }
+
+    // Blocked users: users can manage their own blocks
+    match /users/{odUserId}/blockedUsers/{blockedId} {
+      allow read, write: if request.auth.uid == odUserId;
+    }
+  }
+}
